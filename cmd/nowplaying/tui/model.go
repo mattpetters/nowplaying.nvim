@@ -30,6 +30,7 @@ type Model struct {
 
 	width, height int
 	viz           *visualizer
+	art           *artworkView
 
 	searchMode    bool
 	searchInput   string
@@ -49,6 +50,7 @@ func New(ctx context.Context, socketPath string, t theme.Theme) Model {
 		styles:     theme.Build(t),
 		status:     "connecting...",
 		viz:        newVisualizer(20, 2),
+		art:        newArtworkView(),
 	}
 }
 
@@ -78,7 +80,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.viz.resize(max(m.width-8, 10), m.vizRows())
+		m.recalcLayout()
 		return m, nil
 
 	case connectedMsg:
@@ -86,7 +88,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.conn = true
 		m.state = msg.state
 		m.status = ""
-		return m, listenCmd(m.client)
+		return m, tea.Batch(listenCmd(m.client), m.maybeLoadArtwork())
 
 	case disconnectedMsg:
 		m.conn = false
@@ -101,7 +103,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case notifMsg:
 		m = applyNotification(m, msg.msg)
-		return m, listenCmd(m.client)
+		return m, tea.Batch(listenCmd(m.client), m.maybeLoadArtwork())
 
 	case tickMsg:
 		playing := m.state.Status == proto.StatusPlaying && m.state.Track != nil
@@ -112,6 +114,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.viz.tick(playing)
+		m.art.tick()
 		return m, tickCmd()
 
 	case themeChangedMsg:
@@ -120,7 +123,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.theme = t
 			m.styles = theme.Build(t)
 		}
+		m.art.invalidate()
+		return m, m.maybeLoadArtwork()
+
+	case artworkLoadedMsg:
+		m.art.setFrames(msg.trackID, msg.artist, msg.mode, msg.frames)
+		m.recalcLayout()
 		return m, nil
+
+	case artistImageURLMsg:
+		if msg.url == "" {
+			return m, nil
+		}
+		rows := m.vizRows()
+		artW := rows * 2
+		return m, loadArtworkCmd(msg.url, msg.trackID, msg.artist, artModeArtist, artW, rows, m.theme.Artwork)
 
 	case flashMsg:
 		m.flash = msg.text
@@ -195,6 +212,17 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.flash = "opening browser for Spotify login..."
 		m.flashExpiry = time.Now().Add(120 * time.Second)
 		return m, authStartCmd(m.client)
+	case "A":
+		m.art.mode = m.art.mode.next()
+		if m.art.mode == artModeOff {
+			m.art.invalidate()
+			m.recalcLayout()
+			m.flash = "art: off"
+		} else {
+			m.flash = "art: " + m.art.mode.label()
+		}
+		m.flashExpiry = time.Now().Add(2 * time.Second)
+		return m, m.maybeLoadArtwork()
 	}
 	return m, nil
 }
@@ -415,7 +443,20 @@ func (m Model) View() string {
 	if len(m.searchResults) > 0 {
 		middle = m.renderSearchResults()
 	} else {
-		middle = m.styles.Progress.Render(m.viz.render())
+		vizStr := m.viz.render()
+		artW := m.artCols()
+		if artW > 0 {
+			artStyle := lipgloss.NewStyle().
+				Foreground(lipgloss.Color(m.theme.Palette.Dim)).
+				Width(artW)
+			middle = lipgloss.JoinHorizontal(lipgloss.Top,
+				artStyle.Render(m.art.render()),
+				"  ",
+				m.styles.Progress.Render(vizStr),
+			)
+		} else {
+			middle = m.styles.Progress.Render(vizStr)
+		}
 	}
 
 	var hints string
@@ -424,7 +465,7 @@ func (m Model) View() string {
 	} else if m.searchMode {
 		hints = m.styles.Title.Render("/") + m.styles.Hint.Render(m.searchInput+"_")
 	} else {
-		hintParts := fmt.Sprintf("space play/pause · n/p track · / search · l like · a auth · t theme · v viz [%s] · q quit", m.viz.modeName())
+		hintParts := fmt.Sprintf("space play/pause · n/p track · / search · l like · a auth · t theme · v viz [%s] · A art [%s] · q quit", m.viz.modeName(), m.art.mode.label())
 		if m.flash != "" && time.Now().Before(m.flashExpiry) {
 			hints = m.styles.Title.Render(m.flash) + "  " + m.styles.Hint.Render(hintParts)
 		} else {
@@ -539,4 +580,54 @@ func (m Model) vizRows() int {
 func fmtMS(ms int64) string {
 	s := ms / 1000
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
+
+func (m Model) artCols() int {
+	if !m.art.hasFrames() {
+		return 0
+	}
+	rows := m.vizRows()
+	cols := rows * 2
+	mid := max(m.width-8, 20)
+	if cols+14 > mid {
+		return 0
+	}
+	return cols
+}
+
+func (m *Model) recalcLayout() {
+	rows := m.vizRows()
+	artW := m.artCols()
+	vizW := max(m.width-8, 20)
+	if artW > 0 {
+		vizW = vizW - artW - 2
+	}
+	m.viz.resize(max(vizW, 10), rows)
+}
+
+func (m Model) maybeLoadArtwork() tea.Cmd {
+	if m.state.Track == nil || m.art.mode == artModeOff {
+		return nil
+	}
+	trackID := m.state.Track.ID
+	artist := m.state.Track.Artist
+	if !m.art.needsLoad(trackID, artist, m.art.mode) {
+		return nil
+	}
+	rows := m.vizRows()
+	if rows < 4 {
+		return nil
+	}
+	artW := rows * 2
+
+	switch m.art.mode {
+	case artModeAlbum:
+		if m.state.Track.ArtworkURL == "" {
+			return nil
+		}
+		return loadArtworkCmd(m.state.Track.ArtworkURL, trackID, artist, artModeAlbum, artW, rows, m.theme.Artwork)
+	case artModeArtist:
+		return fetchArtistImageURLCmd(m.client, artist, trackID)
+	}
+	return nil
 }

@@ -3,7 +3,6 @@ package asciiart
 import (
 	"image"
 	"math"
-	"strings"
 )
 
 // Animate generates a sequence of frames from a single source image
@@ -60,6 +59,7 @@ func animateZoomIn(img image.Image, cfg Config, n int) []Frame {
 	startScale := cfg.Scale
 	endScale := cfg.Scale * 0.6
 
+	sw, sh := cfg.sampleW(), cfg.sampleH()
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n-1)
 		eased := easeInOutCubic(t)
@@ -68,7 +68,7 @@ func animateZoomIn(img image.Image, cfg Config, n int) []Frame {
 		cropW := scale
 		cropH := scale
 		imgAspect := srcW / srcH
-		cellAspect := float64(cfg.Width) / float64(cfg.Height)
+		cellAspect := float64(sw) / float64(sh)
 		if imgAspect > cellAspect {
 			cropH = cropW * cellAspect / imgAspect
 		} else {
@@ -82,9 +82,8 @@ func animateZoomIn(img image.Image, cfg Config, n int) []Frame {
 			H: cropH,
 		}
 
-		grid := ToGrayscaleCrop(img, cfg.Width, cfg.Height, crop)
-		ascii := grid.ToASCII(cfg.Charset, cfg.Invert)
-		frames[i] = Frame{Grid: ascii, Delay: delay, Info: FrameInfo{Index: i}}
+		grid := ToGrayscaleCrop(img, sw, sh, crop)
+		frames[i] = Frame{Grid: cfg.renderGrid(grid), Delay: delay, Info: FrameInfo{Index: i}}
 	}
 	return frames
 }
@@ -92,38 +91,26 @@ func animateZoomIn(img image.Image, cfg Config, n int) []Frame {
 // ─── Pulse (Brightness Oscillation) ──────────────────────────────────────
 
 func animatePulse(img image.Image, cfg Config, n int) []Frame {
-	baseGrid := ToGrayscale(img, cfg.Width, cfg.Height)
+	sw, sh := cfg.sampleW(), cfg.sampleH()
+	baseGrid := ToGrayscale(img, sw, sh)
 	frames := make([]Frame, n)
 	delay := cfg.autoDelay()
-	charset := cfg.Charset
-	clen := len(charset)
-	if clen == 0 {
-		clen = 1
-	}
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n)
 		phase := math.Sin(t * 2 * math.Pi * 2)
 		mult := 1.0 + phase*0.3
 
-		rows := make([]string, cfg.Height)
+		modGrid := make(Grid, len(baseGrid))
 		for y, row := range baseGrid {
-			buf := make([]byte, cfg.Width)
+			modRow := make([]Pixel, len(row))
 			for x, p := range row {
-				gray := float64(p.Gray) * mult
-				if cfg.Invert {
-					gray = 255 - gray
-				}
-				gc := clampInt(int(gray), 0, 255)
-				idx := gc * (clen - 1) / 255
-				if idx >= clen {
-					idx = clen - 1
-				}
-				buf[x] = charset[idx]
+				gray := clampInt(int(float64(p.Gray)*mult), 0, 255)
+				modRow[x] = Pixel{Gray: uint8(gray), R: p.R, G: p.G, B: p.B, A: p.A}
 			}
-			rows[y] = string(buf)
+			modGrid[y] = modRow
 		}
-		frames[i] = Frame{Grid: rows, Delay: delay, Info: FrameInfo{Index: i}}
+		frames[i] = Frame{Grid: cfg.renderGrid(modGrid), Delay: delay, Info: FrameInfo{Index: i}}
 	}
 	return frames
 }
@@ -131,23 +118,33 @@ func animatePulse(img image.Image, cfg Config, n int) []Frame {
 // ─── Scan Reveal ────────────────────────────────────────────────────────
 
 func animateScan(img image.Image, cfg Config, n int) []Frame {
-	baseASCII := ToGrayscale(img, cfg.Width, cfg.Height).ToASCII(cfg.Charset, cfg.Invert)
+	grid := ToGrayscale(img, cfg.sampleW(), cfg.sampleH())
+	baseRows := cfg.renderGrid(grid)
 	frames := make([]Frame, n)
 	delay := cfg.autoDelay()
+	rowCount := len(baseRows)
+	colCount := 0
+	if rowCount > 0 {
+		colCount = len([]rune(baseRows[0]))
+	}
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n-1)
-		scanLine := int(t * float64(cfg.Height))
-		if scanLine >= cfg.Height {
-			scanLine = cfg.Height - 1
+		scanLine := int(t * float64(rowCount))
+		if scanLine >= rowCount {
+			scanLine = rowCount - 1
 		}
 
-		rows := make([]string, cfg.Height)
-		for y := 0; y < cfg.Height; y++ {
+		rows := make([]string, rowCount)
+		for y := 0; y < rowCount; y++ {
 			if y <= scanLine {
-				rows[y] = baseASCII[y]
+				rows[y] = baseRows[y]
 			} else {
-				rows[y] = strings.Repeat(" ", cfg.Width)
+				blank := make([]rune, colCount)
+				for k := range blank {
+					blank[k] = ' '
+				}
+				rows[y] = string(blank)
 			}
 		}
 		frames[i] = Frame{Grid: rows, Delay: delay, Info: FrameInfo{Index: i}}
@@ -158,48 +155,26 @@ func animateScan(img image.Image, cfg Config, n int) []Frame {
 // ─── Ripple (Sine-Wave Row Distortion) ───────────────────────────────────
 
 func animateRipple(img image.Image, cfg Config, n int) []Frame {
-	baseGrid := ToGrayscale(img, cfg.Width, cfg.Height)
+	sw, sh := cfg.sampleW(), cfg.sampleH()
+	baseGrid := ToGrayscale(img, sw, sh)
 	frames := make([]Frame, n)
 	delay := cfg.autoDelay()
-	charset := cfg.Charset
-	clen := len(charset)
-	if clen == 0 {
-		clen = 1
-	}
-	w := cfg.Width
-	h := cfg.Height
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n)
 		phase := t * 2 * math.Pi
 
-		rows := make([]string, h)
-		for y := 0; y < h; y++ {
-			buf := make([]byte, w)
-			for x := 0; x < w; x++ {
+		distorted := make(Grid, sh)
+		for y := 0; y < sh; y++ {
+			row := make([]Pixel, sw)
+			for x := 0; x < sw; x++ {
 				offset := int(math.Round(2.0 * math.Sin(float64(x)*0.3+phase*3)))
-				sy := y + offset
-				if sy < 0 {
-					sy = 0
-				}
-				if sy >= h {
-					sy = h - 1
-				}
-
-				p := baseGrid[sy][x]
-				gray := int(p.Gray)
-				if cfg.Invert {
-					gray = 255 - gray
-				}
-				idx := gray * (clen - 1) / 255
-				if idx >= clen {
-					idx = clen - 1
-				}
-				buf[x] = charset[idx]
+				sy := clampInt(y+offset, 0, sh-1)
+				row[x] = baseGrid[sy][x]
 			}
-			rows[y] = string(buf)
+			distorted[y] = row
 		}
-		frames[i] = Frame{Grid: rows, Delay: delay, Info: FrameInfo{Index: i}}
+		frames[i] = Frame{Grid: cfg.renderGrid(distorted), Delay: delay, Info: FrameInfo{Index: i}}
 	}
 	return frames
 }
@@ -207,36 +182,33 @@ func animateRipple(img image.Image, cfg Config, n int) []Frame {
 // ─── Glitch ──────────────────────────────────────────────────────────────
 
 func animateGlitch(img image.Image, cfg Config, n int) []Frame {
-	baseASCII := ToGrayscale(img, cfg.Width, cfg.Height).ToASCII(cfg.Charset, cfg.Invert)
+	grid := ToGrayscale(img, cfg.sampleW(), cfg.sampleH())
+	baseRows := cfg.renderGrid(grid)
 	frames := make([]Frame, n)
 	delay := cfg.autoDelay()
+	rowCount := len(baseRows)
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n-1)
 		intensity := 0.3 + 0.4*math.Sin(t*math.Pi*4)
 		intensity *= intensity
 
-		rows := make([]string, cfg.Height)
-		copy(rows, baseASCII)
+		rows := make([]string, rowCount)
+		copy(rows, baseRows)
 
-		numGlitched := int(float64(cfg.Height) * intensity)
+		numGlitched := int(float64(rowCount) * intensity)
 		for g := 0; g < numGlitched; g++ {
-			ry := absInt(hashInt(i*cfg.Height+g)) % cfg.Height
-			shift := absInt(hashInt(i*cfg.Width+g)) % 6
+			ry := absInt(hashInt(i*rowCount+g)) % rowCount
+			shift := absInt(hashInt(i*rowCount+g+999)) % 6
 
-			row := []byte(rows[ry])
-			if len(row) <= shift {
+			runes := []rune(rows[ry])
+			if len(runes) <= shift {
 				continue
 			}
-			newRow := make([]byte, len(row))
-			copy(newRow[shift:], row[:len(row)-shift])
-			copy(newRow[:shift], row[len(row)-shift:])
-			if shift%2 == 0 {
-				for k := 0; k < 3 && k < len(newRow); k++ {
-					newRow[(hashInt(ry*100+k)*7)%len(newRow)] = cfg.Charset[(hashInt(ry*100+k)*3)%len(cfg.Charset)]
-				}
-			}
-			rows[ry] = string(newRow)
+			newRunes := make([]rune, len(runes))
+			copy(newRunes[shift:], runes[:len(runes)-shift])
+			copy(newRunes[:shift], runes[len(runes)-shift:])
+			rows[ry] = string(newRunes)
 		}
 		frames[i] = Frame{Grid: rows, Delay: delay, Info: FrameInfo{Index: i}}
 	}
@@ -246,11 +218,22 @@ func animateGlitch(img image.Image, cfg Config, n int) []Frame {
 // ─── Dissolve (charset crossfade) ────────────────────────────────────────
 
 func animateDissolve(img image.Image, cfg Config, n int) []Frame {
-	baseGrid := ToGrayscale(img, cfg.Width, cfg.Height)
+	sw, sh := cfg.sampleW(), cfg.sampleH()
+	baseGrid := ToGrayscale(img, sw, sh)
 	frames := make([]Frame, n)
 	delay := cfg.autoDelay()
-	h := cfg.Height
-	w := cfg.Width
+
+	if cfg.Braille {
+		// Dissolve crossfades charsets — for braille, oscillate threshold instead
+		for i := 0; i < n; i++ {
+			t := float64(i) / float64(n-1)
+			threshShift := int(40 * math.Sin(t*2*math.Pi))
+			thresh := clampInt(int(cfg.BrailleThreshold)+threshShift, 40, 220)
+			rows := baseGrid.ToBraille(uint8(thresh), cfg.Invert)
+			frames[i] = Frame{Grid: rows, Delay: delay, Info: FrameInfo{Index: i}}
+		}
+		return frames
+	}
 
 	charsets := []string{
 		MinimalCharset,
@@ -273,9 +256,9 @@ func animateDissolve(img image.Image, cfg Config, n int) []Frame {
 		clenA := maxInt(len(csA), 1)
 		clenB := maxInt(len(csB), 1)
 
-		rows := make([]string, h)
+		rows := make([]string, sh)
 		for y, row := range baseGrid {
-			buf := make([]byte, w)
+			buf := make([]byte, sw)
 			for x, p := range row {
 				gray := int(p.Gray)
 				if cfg.Invert {
@@ -290,7 +273,7 @@ func animateDissolve(img image.Image, cfg Config, n int) []Frame {
 					idxB = clenB - 1
 				}
 				threshold := csFrac
-				noise := float64(hashInt(y*h+x*3+i*7)) / 65536.0
+				noise := float64(hashInt(y*sh+x*3+i*7)) / 65536.0
 				if noise < threshold {
 					buf[x] = csB[idxB]
 				} else {
@@ -313,6 +296,7 @@ func animateBreath(img image.Image, cfg Config, n int) []Frame {
 	srcW := float64(bounds.Dx())
 	srcH := float64(bounds.Dy())
 	fx, fy := cfg.FocalX, cfg.FocalY
+	sw, sh := cfg.sampleW(), cfg.sampleH()
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n)
@@ -322,7 +306,7 @@ func animateBreath(img image.Image, cfg Config, n int) []Frame {
 		cropW := cfg.Scale / scale
 		cropH := cfg.Scale / scale
 		imgAspect := srcW / srcH
-		cellAspect := float64(cfg.Width) / float64(cfg.Height)
+		cellAspect := float64(sw) / float64(sh)
 		if imgAspect > cellAspect {
 			cropH = cropW * cellAspect / imgAspect
 		} else {
@@ -336,9 +320,8 @@ func animateBreath(img image.Image, cfg Config, n int) []Frame {
 			H: cropH,
 		}
 
-		grid := ToGrayscaleCrop(img, cfg.Width, cfg.Height, crop)
-		ascii := grid.ToASCII(cfg.Charset, cfg.Invert)
-		frames[i] = Frame{Grid: ascii, Delay: delay, Info: FrameInfo{Index: i}}
+		grid := ToGrayscaleCrop(img, sw, sh, crop)
+		frames[i] = Frame{Grid: cfg.renderGrid(grid), Delay: delay, Info: FrameInfo{Index: i}}
 	}
 	return frames
 }
@@ -352,6 +335,7 @@ func animateOrbit(img image.Image, cfg Config, n int) []Frame {
 	srcW := float64(bounds.Dx())
 	srcH := float64(bounds.Dy())
 	radius := 0.15
+	sw, sh := cfg.sampleW(), cfg.sampleH()
 
 	for i := 0; i < n; i++ {
 		t := float64(i) / float64(n)
@@ -366,7 +350,7 @@ func animateOrbit(img image.Image, cfg Config, n int) []Frame {
 		cropW := scale
 		cropH := scale
 		imgAspect := srcW / srcH
-		cellAspect := float64(cfg.Width) / float64(cfg.Height)
+		cellAspect := float64(sw) / float64(sh)
 		if imgAspect > cellAspect {
 			cropH = cropW * cellAspect / imgAspect
 		} else {
@@ -380,9 +364,8 @@ func animateOrbit(img image.Image, cfg Config, n int) []Frame {
 			H: cropH,
 		}
 
-		grid := ToGrayscaleCrop(img, cfg.Width, cfg.Height, crop)
-		ascii := grid.ToASCII(cfg.Charset, cfg.Invert)
-		frames[i] = Frame{Grid: ascii, Delay: delay, Info: FrameInfo{Index: i}}
+		grid := ToGrayscaleCrop(img, sw, sh, crop)
+		frames[i] = Frame{Grid: cfg.renderGrid(grid), Delay: delay, Info: FrameInfo{Index: i}}
 	}
 	return frames
 }

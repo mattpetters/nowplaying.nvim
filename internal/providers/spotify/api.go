@@ -46,7 +46,9 @@ type apiTrack struct {
 }
 
 type apiArtist struct {
-	Name string `json:"name"`
+	ID     string     `json:"id"`
+	Name   string     `json:"name"`
+	Images []apiImage `json:"images,omitempty"`
 }
 
 type apiAlbum struct {
@@ -245,6 +247,50 @@ func (c *apiClient) play(uri string) error {
 		return fmt.Errorf("play: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (c *apiClient) artistImageURL(trackID string) (string, error) {
+	// Get the track to find the artist ID — avoids name-search ambiguity.
+	id := strings.TrimPrefix(trackID, "spotify:track:")
+	resp, err := c.request("GET", "/tracks/"+id, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("track API %d: %s", resp.StatusCode, string(body))
+	}
+
+	var track apiTrack
+	if err := json.Unmarshal(body, &track); err != nil {
+		return "", fmt.Errorf("decode track: %w", err)
+	}
+	if len(track.Artists) == 0 || track.Artists[0].ID == "" {
+		return "", fmt.Errorf("track has no artist ID")
+	}
+
+	// Fetch artist by ID for the image.
+	artistResp, err := c.request("GET", "/artists/"+track.Artists[0].ID, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = artistResp.Body.Close() }()
+
+	artistBody, _ := io.ReadAll(artistResp.Body)
+	if artistResp.StatusCode != 200 {
+		return "", fmt.Errorf("artist API %d: %s", artistResp.StatusCode, string(artistBody))
+	}
+
+	var artist apiArtist
+	if err := json.Unmarshal(artistBody, &artist); err != nil {
+		return "", fmt.Errorf("decode artist: %w", err)
+	}
+	if len(artist.Images) == 0 {
+		return "", fmt.Errorf("artist has no images")
+	}
+	return artist.Images[0].URL, nil
 }
 
 func (c *apiClient) hasTokens() bool {

@@ -66,6 +66,12 @@ type SearchTrack struct {
 	ArtworkURL string
 }
 
+// ArtistImager is optionally implemented by providers that can look up
+// an artist's profile image URL from a track ID.
+type ArtistImager interface {
+	ArtistImageURL(ctx context.Context, trackID string) (string, error)
+}
+
 // Authenticator is optionally implemented by providers that require
 // OAuth or other external authentication flows.
 type Authenticator interface {

@@ -113,8 +113,13 @@ tell application "Spotify"
   set pos to player position
   set dur to duration of t
   set vol to sound volume
+  try
+    set artURL to artwork url of t
+  on error
+    set artURL to ""
+  end try
 
-  return trackName & "||" & artistName & "||" & albumName & "||" & playerState & "||" & pos & "||" & dur & "||" & vol & "||" & trackID
+  return trackName & "||" & artistName & "||" & albumName & "||" & playerState & "||" & pos & "||" & dur & "||" & vol & "||" & trackID & "||" & artURL
 end tell
 `
 
@@ -133,7 +138,7 @@ func (p *Provider) poll() (state.Observation, error) {
 		}, nil
 	}
 
-	parts := strings.SplitN(out, "||", 8)
+	parts := strings.SplitN(out, "||", 9)
 	if len(parts) < 7 {
 		return state.Observation{}, fmt.Errorf("unexpected osascript output: %s", out)
 	}
@@ -154,6 +159,11 @@ func (p *Provider) poll() (state.Observation, error) {
 		uri := strings.TrimSpace(parts[7])
 		track.URI = uri
 		track.ID = strings.TrimPrefix(uri, "spotify:track:")
+	}
+	if len(parts) >= 9 {
+		if artURL := strings.TrimSpace(parts[8]); artURL != "" {
+			track.ArtworkURL = artURL
+		}
 	}
 
 	return state.Observation{
@@ -256,6 +266,10 @@ func (p *Provider) Search(_ context.Context, query string, limit int) ([]provide
 		}
 	}
 	return out, nil
+}
+
+func (p *Provider) ArtistImageURL(_ context.Context, trackID string) (string, error) {
+	return p.api.artistImageURL(trackID)
 }
 
 func (p *Provider) StartAuth(ctx context.Context) (string, error) {

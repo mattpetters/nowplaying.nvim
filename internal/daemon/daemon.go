@@ -250,6 +250,26 @@ func (d *Daemon) registerHandlers() {
 		return result, nil
 	})
 
+	d.server.Handle(proto.MethodArtistImage, func(ctx context.Context, params json.RawMessage) (any, error) {
+		var ap proto.ArtistImageParams
+		if err := json.Unmarshal(params, &ap); err != nil {
+			return nil, &proto.Error{Code: proto.CodeInvalidParams, Message: err.Error()}
+		}
+		p := d.activeProvider()
+		if p == nil {
+			return nil, &proto.Error{Code: proto.CodeNotConnected, Message: "no active provider"}
+		}
+		ai, ok := p.(providers.ArtistImager)
+		if !ok {
+			return nil, &proto.Error{Code: proto.CodeProviderError, Message: fmt.Sprintf("%s does not support artist images", p.Name())}
+		}
+		url, err := ai.ArtistImageURL(ctx, ap.TrackID)
+		if err != nil {
+			return nil, &proto.Error{Code: proto.CodeProviderError, Message: err.Error()}
+		}
+		return proto.ArtistImageResult{URL: url}, nil
+	})
+
 	d.server.Handle(proto.MethodAuthStart, func(ctx context.Context, _ json.RawMessage) (any, error) {
 		p := d.activeProvider()
 		if p == nil {
