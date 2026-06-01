@@ -17,12 +17,12 @@ const Version = "nowplaying/v1"
 // Message is the union of every frame on the wire. Exactly one of
 // Method (request or notification) or Result/Error (response) is set.
 type Message struct {
-	JSONRPC string          `json:"jsonrpc"`
+	JSONRPC string           `json:"jsonrpc"`
 	ID      *json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *Error          `json:"error,omitempty"`
+	Method  string           `json:"method,omitempty"`
+	Params  json.RawMessage  `json:"params,omitempty"`
+	Result  json.RawMessage  `json:"result,omitempty"`
+	Error   *Error           `json:"error,omitempty"`
 }
 
 type Error struct {
@@ -51,24 +51,25 @@ const (
 
 // Method names. Centralized so typos surface at compile time.
 const (
-	MethodStateGet         = "state.get"
-	MethodStateSubscribe   = "state.subscribe"
-	MethodTransportPlay    = "transport.play"
-	MethodTransportPause   = "transport.pause"
-	MethodTransportToggle  = "transport.toggle"
-	MethodTransportNext    = "transport.next"
-	MethodTransportPrev    = "transport.prev"
-	MethodTransportSeek    = "transport.seek"
-	MethodTransportVolume  = "transport.volume"
-	MethodProviderList     = "provider.list"
-	MethodProviderSet      = "provider.set"
-	MethodSearchQuery      = "search.query"
-	MethodSearchPlay       = "search.play"
-	MethodLikeToggle       = "library.like.toggle"
-	MethodPlaylistList     = "playlist.list"
-	MethodPlaylistTracks   = "playlist.tracks"
-	MethodAuthStart        = "auth.start"
-	MethodAuthStatus       = "auth.status"
+	MethodStateGet        = "state.get"
+	MethodStateSubscribe  = "state.subscribe"
+	MethodTransportPlay   = "transport.play"
+	MethodTransportPause  = "transport.pause"
+	MethodTransportToggle = "transport.toggle"
+	MethodTransportNext   = "transport.next"
+	MethodTransportPrev   = "transport.prev"
+	MethodTransportSeek   = "transport.seek"
+	MethodTransportVolume = "transport.volume"
+	MethodProviderList    = "provider.list"
+	MethodProviderSet     = "provider.set"
+	MethodSearchQuery     = "search.query"
+	MethodSearchPlay      = "search.play"
+	MethodLikeToggle      = "library.like.toggle"
+	MethodPlaylistList    = "playlist.list"
+	MethodPlaylistTracks  = "playlist.tracks"
+	MethodArtistImage     = "artist.image"
+	MethodAuthStart       = "auth.start"
+	MethodAuthStatus      = "auth.status"
 
 	NotifyStateChanged  = "state.changed"
 	NotifyTrackChanged  = "track.changed"
@@ -80,12 +81,12 @@ const (
 
 // PlayerState is the canonical state served to clients.
 type PlayerState struct {
-	Provider   string  `json:"provider"`
-	Status     Status  `json:"status"`
-	Track      *Track  `json:"track,omitempty"`
-	Volume     int     `json:"volume"`
-	PositionMS int64   `json:"position_ms"`
-	UpdatedAt  int64   `json:"updated_at"` // unix millis when state was sampled
+	Provider   string `json:"provider"`
+	Status     Status `json:"status"`
+	Track      *Track `json:"track,omitempty"`
+	Volume     int    `json:"volume"`
+	PositionMS int64  `json:"position_ms"`
+	UpdatedAt  int64  `json:"updated_at"` // unix millis when state was sampled
 }
 
 type Status string
@@ -125,7 +126,7 @@ type ProviderSetParams struct {
 
 type SearchQueryParams struct {
 	Q     string `json:"q"`
-	Type  string `json:"type"`           // "track" | "album" | "playlist"
+	Type  string `json:"type"` // "track" | "album" | "playlist"
 	Limit int    `json:"limit,omitempty"`
 }
 
@@ -165,16 +166,24 @@ type ProviderInfo struct {
 	Available bool   `json:"available"`
 }
 
+type ArtistImageParams struct {
+	TrackID string `json:"track_id"`
+}
+
+type ArtistImageResult struct {
+	URL string `json:"url"`
+}
+
 type AuthStartResult struct {
 	URL  string `json:"url"`
 	Code string `json:"code,omitempty"` // optional human-displayable code
 }
 
 type AuthStatus struct {
-	Connected   bool   `json:"connected"`
-	Provider    string `json:"provider"`
-	ExpiresAt   int64  `json:"expires_at,omitempty"`
-	Scopes      []string `json:"scopes,omitempty"`
+	Connected bool     `json:"connected"`
+	Provider  string   `json:"provider"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
+	Scopes    []string `json:"scopes,omitempty"`
 }
 
 // Notification payloads.

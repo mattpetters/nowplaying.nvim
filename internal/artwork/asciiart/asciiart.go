@@ -39,9 +39,9 @@ import (
 
 // Frame is a single ASCII art frame with an associated delay.
 type Frame struct {
-	Grid  []string   // each string is one row of characters, all same length
-	Delay int        // milliseconds until next frame (0 = use animator default)
-	Info  FrameInfo  `json:",omitempty"` // optional metadata for serialization
+	Grid  []string  // each string is one row of characters, all same length
+	Delay int       // milliseconds until next frame (0 = use animator default)
+	Info  FrameInfo `json:",omitempty"` // optional metadata for serialization
 }
 
 // FrameInfo carries render-time metadata.
@@ -78,34 +78,43 @@ type Config struct {
 
 	// FrameCount is the total frames to generate. 0 = auto (based on FPS).
 	FrameCount int
+
+	// Braille uses unicode braille characters instead of ASCII charset.
+	// Each character cell encodes a 2×4 pixel block, giving much higher
+	// effective resolution.
+	Braille bool
+
+	// BrailleThreshold is the grayscale cutoff for braille dot activation
+	// (0-255). Lower values produce denser output. Default: 128.
+	BrailleThreshold uint8
 }
 
 // MotionPreset selects an animation style.
 type MotionPreset int
 
 const (
-	MotionStill   MotionPreset = iota // single frame, no animation
-	MotionZoomIn                      // slow Ken Burns zoom
-	MotionPulse                       // brightness oscillation
-	MotionScan                        // horizontal scan reveal
-	MotionRipple                      // sine-wave row distortion
-	MotionGlitch                      // random column shifts
-	MotionDissolve                    // crossfade between charsets
-	MotionBreath                      // subtle scale pulse
-	MotionOrbit                       // focal point rotation
+	MotionStill    MotionPreset = iota // single frame, no animation
+	MotionZoomIn                       // slow Ken Burns zoom
+	MotionPulse                        // brightness oscillation
+	MotionScan                         // horizontal scan reveal
+	MotionRipple                       // sine-wave row distortion
+	MotionGlitch                       // random column shifts
+	MotionDissolve                     // crossfade between charsets
+	MotionBreath                       // subtle scale pulse
+	MotionOrbit                        // focal point rotation
 )
 
 // MotionPreset names for serialization.
 var motionNames = map[MotionPreset]string{
-	MotionStill:   "still",
-	MotionZoomIn:  "zoom",
-	MotionPulse:   "pulse",
-	MotionScan:    "scan",
-	MotionRipple:  "ripple",
-	MotionGlitch:  "glitch",
+	MotionStill:    "still",
+	MotionZoomIn:   "zoom",
+	MotionPulse:    "pulse",
+	MotionScan:     "scan",
+	MotionRipple:   "ripple",
+	MotionGlitch:   "glitch",
 	MotionDissolve: "dissolve",
-	MotionBreath:  "breath",
-	MotionOrbit:   "orbit",
+	MotionBreath:   "breath",
+	MotionOrbit:    "orbit",
 }
 
 func (m MotionPreset) String() string {
@@ -287,13 +296,95 @@ func ToGrayscaleCrop(img image.Image, width, height int, crop CropRect) Grid {
 
 // FrameFromImage renders a single still frame from an image.
 func FrameFromImage(img image.Image, cfg Config) Frame {
-	grid := ToGrayscale(img, cfg.Width, cfg.Height)
-	ascii := grid.ToASCII(cfg.Charset, cfg.Invert)
+	grid := ToGrayscale(img, cfg.sampleW(), cfg.sampleH())
 	return Frame{
-		Grid:  ascii,
+		Grid:  cfg.renderGrid(grid),
 		Delay: cfg.autoDelay(),
 		Info:  FrameInfo{Index: 0},
 	}
+}
+
+// ToBraille converts a Grid to braille unicode strings. Each character cell
+// maps a 2×4 pixel block to a braille codepoint (U+2800–U+28FF), giving
+// 2× horizontal and 4× vertical resolution vs charset rendering.
+// The grid should be sampled at (charWidth*2) × (charHeight*4) pixels.
+func (g Grid) ToBraille(threshold uint8, invert bool) []string {
+	if len(g) == 0 || len(g[0]) == 0 {
+		return nil
+	}
+	pixH := len(g)
+	pixW := len(g[0])
+	charH := pixH / 4
+	charW := pixW / 2
+	if charH == 0 || charW == 0 {
+		return nil
+	}
+
+	// Braille dot positions within each 2×4 cell:
+	//   col0: dots 0,1,2,6 (top-to-bottom)
+	//   col1: dots 3,4,5,7
+	dotBits := [4][2]uint{
+		{0x01, 0x08},
+		{0x02, 0x10},
+		{0x04, 0x20},
+		{0x40, 0x80},
+	}
+
+	rows := make([]string, charH)
+	for cy := 0; cy < charH; cy++ {
+		runes := make([]rune, charW)
+		for cx := 0; cx < charW; cx++ {
+			var bits uint
+			for dy := 0; dy < 4; dy++ {
+				for dx := 0; dx < 2; dx++ {
+					py := cy*4 + dy
+					px := cx*2 + dx
+					if py < pixH && px < pixW {
+						gray := g[py][px].Gray
+						if invert {
+							gray = 255 - gray
+						}
+						if gray >= threshold {
+							bits |= dotBits[dy][dx]
+						}
+					}
+				}
+			}
+			runes[cx] = rune(0x2800 + bits)
+		}
+		rows[cy] = string(runes)
+	}
+	return rows
+}
+
+// sampleW returns the pixel-grid width to sample. Braille packs 2 pixels
+// per character column.
+func (cfg Config) sampleW() int {
+	if cfg.Braille {
+		return cfg.Width * 2
+	}
+	return cfg.Width
+}
+
+// sampleH returns the pixel-grid height to sample. Braille packs 4 pixels
+// per character row.
+func (cfg Config) sampleH() int {
+	if cfg.Braille {
+		return cfg.Height * 4
+	}
+	return cfg.Height
+}
+
+// renderGrid converts a pixel grid to strings using the configured method.
+func (cfg Config) renderGrid(grid Grid) []string {
+	if cfg.Braille {
+		thresh := cfg.BrailleThreshold
+		if thresh == 0 {
+			thresh = 128
+		}
+		return grid.ToBraille(thresh, cfg.Invert)
+	}
+	return grid.ToASCII(cfg.Charset, cfg.Invert)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
