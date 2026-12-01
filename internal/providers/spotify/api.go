@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/mpetters/nowplaying/internal/proto"
+	"github.com/mpetters/nowplaying/internal/state"
 )
 
 const (
@@ -59,6 +62,15 @@ type apiAlbum struct {
 
 type apiImage struct {
 	URL string `json:"url"`
+}
+
+type apiPlaybackState struct {
+	IsPlaying  bool     `json:"is_playing"`
+	ProgressMS int64    `json:"progress_ms"`
+	Item       apiTrack `json:"item"`
+	Device     struct {
+		VolumePercent int `json:"volume_percent"`
+	} `json:"device"`
 }
 
 func (c *apiClient) ensureToken() (string, error) {
@@ -152,6 +164,108 @@ func (c *apiClient) request(method, path string, body []byte) (*http.Response, e
 	}
 
 	return resp, nil
+}
+
+func (c *apiClient) playbackState() (state.Observation, error) {
+	resp, err := c.request("GET", "/me/player", nil)
+	if err != nil {
+		return state.Observation{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 204 {
+		return state.Observation{
+			Provider:  "spotify",
+			Status:    proto.StatusStopped,
+			SampledAt: time.Now(),
+		}, nil
+	}
+	if resp.StatusCode != 200 {
+		return state.Observation{}, fmt.Errorf("playback state: HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	var playback apiPlaybackState
+	if err := json.Unmarshal(body, &playback); err != nil {
+		return state.Observation{}, fmt.Errorf("decode playback state: %w", err)
+	}
+
+	status := proto.StatusPaused
+	if playback.IsPlaying {
+		status = proto.StatusPlaying
+	}
+
+	track := &proto.Track{
+		ID:         playback.Item.ID,
+		URI:        playback.Item.URI,
+		Title:      playback.Item.Name,
+		Album:      playback.Item.Album.Name,
+		DurationMS: playback.Item.DurationMS,
+	}
+	if len(playback.Item.Artists) > 0 {
+		artists := make([]string, len(playback.Item.Artists))
+		for i, artist := range playback.Item.Artists {
+			artists[i] = artist.Name
+		}
+		track.Artist = strings.Join(artists, ", ")
+	}
+	if len(playback.Item.Album.Images) > 0 {
+		track.ArtworkURL = playback.Item.Album.Images[0].URL
+	}
+
+	return state.Observation{
+		Provider:   "spotify",
+		Status:     status,
+		Track:      track,
+		Volume:     playback.Device.VolumePercent,
+		PositionMS: playback.ProgressMS,
+		SampledAt:  time.Now(),
+	}, nil
+}
+
+func (c *apiClient) resume() error {
+	return c.emptyPlayerRequest("PUT", "/me/player/play")
+}
+
+func (c *apiClient) pause() error {
+	return c.emptyPlayerRequest("PUT", "/me/player/pause")
+}
+
+func (c *apiClient) next() error {
+	return c.emptyPlayerRequest("POST", "/me/player/next")
+}
+
+func (c *apiClient) previous() error {
+	return c.emptyPlayerRequest("POST", "/me/player/previous")
+}
+
+func (c *apiClient) seek(ms int64) error {
+	params := url.Values{"position_ms": {fmt.Sprintf("%d", ms)}}
+	return c.emptyPlayerRequest("PUT", "/me/player/seek?"+params.Encode())
+}
+
+func (c *apiClient) setVolume(level int) error {
+	if level < 0 {
+		level = 0
+	}
+	if level > 100 {
+		level = 100
+	}
+	params := url.Values{"volume_percent": {fmt.Sprintf("%d", level)}}
+	return c.emptyPlayerRequest("PUT", "/me/player/volume?"+params.Encode())
+}
+
+func (c *apiClient) emptyPlayerRequest(method, path string) error {
+	resp, err := c.request(method, path, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, string(body))
+	}
+	return nil
 }
 
 func (c *apiClient) search(query string, limit int) ([]apiTrack, error) {

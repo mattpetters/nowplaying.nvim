@@ -188,3 +188,72 @@ func TestAnalyzerBandCount(t *testing.T) {
 		})
 	}
 }
+
+// TestAnalyzerAmplitudeScaling is the regression guard for the saturation bug:
+// raw FFT magnitudes scale with fftSize, so before the window-gain correction
+// every band of any real signal clipped to 1.0 and the visualizer showed a
+// flat wall of full-height bars.
+func TestAnalyzerAmplitudeScaling(t *testing.T) {
+	const (
+		sampleRate = 44100.0
+		fftSize    = 1024
+		bands      = 16
+		freq       = 440.0
+	)
+
+	a := NewAnalyzer(fftSize, bands, sampleRate)
+
+	peakAt := func(amplitude float64) (float64, int) {
+		samples := make([]float32, fftSize)
+		for i := range samples {
+			samples[i] = float32(amplitude * math.Sin(2.0*math.Pi*freq*float64(i)/sampleRate))
+		}
+		result := a.Process(samples)
+		maxVal, maxBand := 0.0, 0
+		for i, v := range result {
+			if v > maxVal {
+				maxVal, maxBand = v, i
+			}
+		}
+		return maxVal, maxBand
+	}
+
+	// A full-scale sine should sit at the top of the range (0 dB), not beyond it.
+	full, fullBand := peakAt(1.0)
+	if full < 0.98 || full > 1.0 {
+		t.Errorf("full-scale sine peak = %g, want ~1.0", full)
+	}
+
+	// Quieter signals must land measurably lower. A half-amplitude sine is
+	// -6 dB, which maps to ~0.925 on the [-80,0]dB -> [0,1] scale.
+	half, _ := peakAt(0.5)
+	if half >= full {
+		t.Errorf("half-amplitude peak %g should be below full-scale peak %g", half, full)
+	}
+	if math.Abs(half-0.925) > 0.02 {
+		t.Errorf("half-amplitude peak = %g, want ~0.925 (-6 dB)", half)
+	}
+
+	// A quiet signal must be far from saturation.
+	quiet, _ := peakAt(0.01)
+	if quiet > 0.75 {
+		t.Errorf("quiet (-40 dB) sine peak = %g, want ~0.5 — bands are saturating", quiet)
+	}
+
+	// Bands away from the tone must not be saturated either.
+	samples := make([]float32, fftSize)
+	for i := range samples {
+		samples[i] = float32(math.Sin(2.0 * math.Pi * freq * float64(i) / sampleRate))
+	}
+	result := a.Process(samples)
+	saturated := 0
+	for _, v := range result {
+		if v >= 0.999 {
+			saturated++
+		}
+	}
+	if saturated > 1 {
+		t.Errorf("%d/%d bands saturated at 1.0 for a single 440Hz tone (peak band %d); expected only the tone's band",
+			saturated, bands, fullBand)
+	}
+}

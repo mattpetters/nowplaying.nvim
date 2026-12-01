@@ -37,9 +37,8 @@ func New() *Provider {
 
 func (p *Provider) Name() string { return "spotify" }
 
-func (p *Provider) Available(_ context.Context) bool {
-	out, err := runOsa(`tell application "System Events" to (name of processes) contains "Spotify"`)
-	return err == nil && strings.TrimSpace(out) == "true"
+func (p *Provider) Available(ctx context.Context) bool {
+	return p.api.hasTokens() || spotifyRunning(ctx)
 }
 
 func (p *Provider) Run(ctx context.Context, m *state.Machine) error {
@@ -60,29 +59,54 @@ func (p *Provider) Run(ctx context.Context, m *state.Machine) error {
 }
 
 func (p *Provider) Play(_ context.Context) error {
-	_, err := runOsa(`tell application "Spotify" to play`)
+	if p.api.hasTokens() {
+		if err := p.api.resume(); err == nil {
+			return nil
+		}
+	}
+	_, err := runSpotifyOsa(`tell application "Spotify" to play`)
 	return err
 }
 
 func (p *Provider) Pause(_ context.Context) error {
-	_, err := runOsa(`tell application "Spotify" to pause`)
+	if p.api.hasTokens() {
+		if err := p.api.pause(); err == nil {
+			return nil
+		}
+	}
+	_, err := runSpotifyOsa(`tell application "Spotify" to pause`)
 	return err
 }
 
 func (p *Provider) Next(_ context.Context) error {
-	_, err := runOsa(`tell application "Spotify" to next track`)
+	if p.api.hasTokens() {
+		if err := p.api.next(); err == nil {
+			return nil
+		}
+	}
+	_, err := runSpotifyOsa(`tell application "Spotify" to next track`)
 	return err
 }
 
 func (p *Provider) Prev(_ context.Context) error {
-	_, err := runOsa(`tell application "Spotify" to previous track`)
+	if p.api.hasTokens() {
+		if err := p.api.previous(); err == nil {
+			return nil
+		}
+	}
+	_, err := runSpotifyOsa(`tell application "Spotify" to previous track`)
 	return err
 }
 
 func (p *Provider) Seek(_ context.Context, ms int64) error {
+	if p.api.hasTokens() {
+		if err := p.api.seek(ms); err == nil {
+			return nil
+		}
+	}
 	secs := float64(ms) / 1000.0
 	script := fmt.Sprintf(`tell application "Spotify" to set player position to %f`, secs)
-	_, err := runOsa(script)
+	_, err := runSpotifyOsa(script)
 	return err
 }
 
@@ -93,8 +117,13 @@ func (p *Provider) SetVolume(_ context.Context, level int) error {
 	if level > 100 {
 		level = 100
 	}
+	if p.api.hasTokens() {
+		if err := p.api.setVolume(level); err == nil {
+			return nil
+		}
+	}
 	script := fmt.Sprintf(`tell application "Spotify" to set sound volume to %d`, level)
-	_, err := runOsa(script)
+	_, err := runSpotifyOsa(script)
 	return err
 }
 
@@ -124,6 +153,21 @@ end tell
 `
 
 func (p *Provider) poll() (state.Observation, error) {
+	if p.api.hasTokens() {
+		obs, err := p.api.playbackState()
+		if err == nil {
+			return obs, nil
+		}
+	}
+
+	if !spotifyRunning(context.Background()) {
+		return state.Observation{
+			Provider:  p.Name(),
+			Status:    proto.StatusStopped,
+			SampledAt: time.Now(),
+		}, nil
+	}
+
 	out, err := runOsa(statusScript)
 	if err != nil {
 		return state.Observation{}, err
@@ -207,7 +251,7 @@ func (p *Provider) PlayURI(_ context.Context, uri string) error {
 		}
 	}
 	script := fmt.Sprintf(`tell application "Spotify" to play track "%s"`, uri)
-	_, err := runOsa(script)
+	_, err := runSpotifyOsa(script)
 	return err
 }
 
@@ -236,7 +280,7 @@ tell application "System Events"
 end tell
 return "ok"
 `
-	_, err := runOsa(script)
+	_, err := runSpotifyOsa(script)
 	return true, err
 }
 
@@ -280,7 +324,31 @@ func (p *Provider) IsAuthenticated() bool {
 	return p.tokens.hasTokens()
 }
 
-func runOsa(script string) (string, error) {
+var (
+	runOsa         = runOSAScript
+	processRunning = pgrepProcessRunning
+)
+
+func spotifyRunning(ctx context.Context) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return processRunning(ctx, "Spotify")
+}
+
+func pgrepProcessRunning(ctx context.Context, name string) bool {
+	cmd := exec.CommandContext(ctx, "pgrep", "-x", name)
+	return cmd.Run() == nil
+}
+
+func runSpotifyOsa(script string) (string, error) {
+	if !spotifyRunning(context.Background()) {
+		return "", fmt.Errorf("spotify desktop app is not running")
+	}
+	return runOsa(script)
+}
+
+func runOSAScript(script string) (string, error) {
 	cmd := exec.Command("osascript", "-e", script)
 	out, err := cmd.Output()
 	return string(out), err

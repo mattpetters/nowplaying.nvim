@@ -271,14 +271,11 @@ func (d *Daemon) registerHandlers() {
 	})
 
 	d.server.Handle(proto.MethodAuthStart, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		p := d.activeProvider()
+		p := d.authProvider()
 		if p == nil {
-			return nil, &proto.Error{Code: proto.CodeNotConnected, Message: "no active provider"}
+			return nil, &proto.Error{Code: proto.CodeProviderError, Message: "no provider supports auth"}
 		}
-		au, ok := p.(providers.Authenticator)
-		if !ok {
-			return nil, &proto.Error{Code: proto.CodeProviderError, Message: fmt.Sprintf("%s does not support auth", p.Name())}
-		}
+		au := p.(providers.Authenticator)
 		url, err := au.StartAuth(ctx)
 		if err != nil {
 			return nil, &proto.Error{Code: proto.CodeProviderError, Message: err.Error()}
@@ -287,7 +284,7 @@ func (d *Daemon) registerHandlers() {
 	})
 
 	d.server.Handle(proto.MethodAuthStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
-		p := d.activeProvider()
+		p := d.authProvider()
 		if p == nil {
 			return proto.AuthStatus{Connected: false}, nil
 		}
@@ -358,6 +355,20 @@ func (d *Daemon) activeProvider() providers.Provider {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.active
+}
+
+func (d *Daemon) authProvider() providers.Provider {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if _, ok := d.active.(providers.Authenticator); ok {
+		return d.active
+	}
+	for _, p := range d.providers {
+		if _, ok := p.(providers.Authenticator); ok {
+			return p
+		}
+	}
+	return nil
 }
 
 func (d *Daemon) startActiveProvider(parent context.Context) {

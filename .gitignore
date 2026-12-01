@@ -43,7 +43,13 @@ luacov.stats.child.*.out
 luacov.report.out
 
 # Worktrees
+#
+# These must never be committed. A worktree directory recorded in a commit
+# becomes a gitlink (mode 160000) with no matching .gitmodules entry, which
+# makes `git submodule update --init --recursive` fail on a fresh clone —
+# and that is exactly what vim.pack runs when installing this plugin.
 .worktrees/
+.claude/worktrees/
 
 # Go build artifacts
 /bin/

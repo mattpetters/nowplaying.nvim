@@ -71,6 +71,7 @@ type binRange struct {
 // log-spaced frequency bands suitable for visualization.
 type Analyzer struct {
 	window     []float64
+	windowSum  float64
 	fftSize    int
 	bands      int
 	sampleRate float64
@@ -90,6 +91,14 @@ func NewAnalyzer(fftSize, bands int, sampleRate float64) *Analyzer {
 		bands:      bands,
 		sampleRate: sampleRate,
 		binRanges:  make([]binRange, bands),
+	}
+
+	// Coherent gain of the window, used to scale raw FFT magnitudes back to
+	// signal amplitude. A sine of amplitude A peaks at A*windowSum/2, so
+	// dividing by windowSum/2 puts a full-scale sine at exactly 1.0 (0 dB).
+	// Without this, magnitudes scale with fftSize and every band clips to 1.0.
+	for _, w := range a.window {
+		a.windowSum += w
 	}
 
 	// Precompute log-spaced bin groupings across bins 1..fftSize/2.
@@ -141,12 +150,20 @@ func (a *Analyzer) Process(samples []float32) []float64 {
 			}
 		}
 
+		// Scale the raw magnitude to signal amplitude before the dB
+		// conversion, so 0 dB means a full-scale signal rather than a
+		// magnitude of 1.0.
+		amp := 0.0
+		if a.windowSum > 0 {
+			amp = maxMag / (a.windowSum / 2.0)
+		}
+
 		// Convert to dB with floor of -80 dB.
 		var dB float64
-		if maxMag <= 0 {
+		if amp <= 0 {
 			dB = -80.0
 		} else {
-			dB = 20.0 * math.Log10(maxMag)
+			dB = 20.0 * math.Log10(amp)
 			if dB < -80.0 {
 				dB = -80.0
 			}
